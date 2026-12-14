@@ -1,0 +1,14 @@
+{
+  "customizations": {
+    "codespaces": {
+      "repositories": {
+        "YOUR_USERNAME/vpn-panel": {
+          "permissions": {
+            "contents": "write",
+            "workflows": "write"
+          }
+        }
+      }
+    }
+  }
+}
