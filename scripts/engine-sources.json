@@ -1,0 +1,21 @@
+{
+  "schema": 1,
+  "panel_upstream": {
+    "repository": "https://github.com/Sir-MmD/vpn-ui",
+    "commit": "9b5b5b1d18a8999aedceb5ba1756fb15194c84e2"
+  },
+  "engines": [
+    {
+      "path": "third_party/Xray-core",
+      "repository": "https://github.com/Sir-MmD/Xray-core",
+      "commit": "bacaa47268398bbeeddc9c3c88e1ee143101da21",
+      "required_file": "go.mod"
+    },
+    {
+      "path": "third_party/telemt",
+      "repository": "https://github.com/Sir-MmD/telemt",
+      "commit": "1e6549df23136a676ef8ec36ef0f1d9af2a1083d",
+      "required_file": "Cargo.toml"
+    }
+  ]
+}

@@ -1,0 +1,149 @@
+name: Build custom VPN panel
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "New release version, for example v0.1.0"
+        required: true
+        default: "v0.1.0"
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: custom-panel-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    # CGO/SQLite links against this runner's glibc 2.35. Building the panel
+    # directly on ubuntu-24.04 would break compatibility with Debian 12.
+    runs-on: ubuntu-22.04
+    timeout-minutes: 180
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+          submodules: false
+
+      - name: Validate release version
+        id: version
+        env:
+          REQUESTED_VERSION: ${{ inputs.version }}
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          python3 - <<'PY'
+          import os, re
+          from pathlib import Path
+          tag = os.environ["REQUESTED_VERSION"] if os.environ["EVENT_NAME"] == "workflow_dispatch" else os.environ["REF_NAME"]
+          if not re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+(?:[-.][A-Za-z0-9][A-Za-z0-9.-]*)?", tag):
+              raise SystemExit("Use a version such as v0.1.0 or v0.1.0-rc.1")
+          Path("config/version").write_text(tag + "\n")
+          with open(os.environ["GITHUB_ENV"], "a") as out:
+              out.write("RELEASE_TAG=" + tag + "\n")
+          with open(os.environ["GITHUB_OUTPUT"], "a") as out:
+              out.write("version=" + tag + "\n")
+          PY
+          RELEASE_TAG="$(cat config/version)"
+          if [[ "$EVENT_NAME" == workflow_dispatch ]]; then
+            existing="$(git ls-remote --tags origin "refs/tags/$RELEASE_TAG")"
+            [[ -z "$existing" ]] || { echo "This tag already exists; choose a NEW version."; exit 1; }
+          fi
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Check installer and release scripts
+        run: bash scripts/test-installer.sh
+
+      - name: Verify branding, templates and administrator isolation
+        run: |
+          go test ./config
+          go test ./web -run '^(TestAllTemplatesParseAndProtocolFormsDefined|TestEditedTemplatesParse|TestSidebarLogoSrcResolves)$'
+          go test ./web/controller ./web/service -run '^(TestCustomDistributionBlocksUnmanagedBinaryReplacement|TestCrossAdminIsolation|TestResellerIsolation|TestRequirePerm|TestRequireSuperAdmin|TestSessionUserCacheRespectsDisable|TestCanAccessClientEmailFollowsEveryInboundServingTheClient|TestAddAdminHashesPasswordAndRejectsDuplicates|TestCannotStrandPanelWithoutSuperAdmin|TestInboundAccessChecks|TestResellerCannotClaimAnExistingEmail|TestResellerCannotOversellByRacing)$'
+
+      - name: Prepare build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential pkg-config binutils file
+          docker info > /dev/null
+
+      - name: Fetch the exact engine source commits
+        run: python3 scripts/bootstrap-engines.py
+
+      - name: Build panel, patched Xray and all daemon bundles
+        env:
+          NO_COLOR: "1"
+          GOTOOLCHAIN: local
+        run: bash build.sh --skip-submodules --arch amd64 --force-bundle
+
+      - name: Verify and package the release
+        run: python3 scripts/package-release.py --version "$RELEASE_TAG" --repository "$GITHUB_REPOSITORY"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: custom-panel-release
+          path: release-assets/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+
+  publish:
+    needs: build
+    runs-on: ubuntu-22.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: custom-panel-release
+          path: release-assets
+
+      - name: Publish a new version
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ needs.build.outputs.version }}
+        run: |
+          if gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+            echo "A release with this version already exists. Choose a new version."
+            exit 1
+          fi
+          cd release-assets
+          sha256sum --check SHA256SUMS
+          cd ..
+          cat > release-notes.txt <<'EOF'
+          Custom VPN panel based on VPN-UI, with a branded Persian interface.
+
+          Target hosts: Ubuntu 24.04 or Debian 12, Linux amd64, systemd.
+          Includes the patched Xray engine, VPN daemon bundles and AmneziaWG source.
+          Activate the required VPN backends in the panel's Cores page after installation.
+          AmneziaWG requires compatible host kernel headers and an on-host DKMS build.
+
+          SHA256SUMS verifies the published assets. build-manifest.json records
+          source commits and bundled component hashes. The release build verifies
+          the panel executable's version; it does not certify end-to-end VPN connections.
+
+          The upstream and included component licenses remain applicable.
+          EOF
+          release_flags=()
+          if [[ ! "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            release_flags+=(--prerelease --latest=false)
+          fi
+          gh release create "$RELEASE_TAG" \
+            --repo "$GITHUB_REPOSITORY" \
+            --target "$GITHUB_SHA" \
+            --title "VPN Panel $RELEASE_TAG" \
+            --notes-file release-notes.txt \
+            "${release_flags[@]}" \
+            release-assets/*
