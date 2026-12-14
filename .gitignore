@@ -13,7 +13,7 @@ tmp/
 
 # Ignore build and distribution directories
 backup/
-bin/
+/bin/
 dist/
 release/
 node_modules/
