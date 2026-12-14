@@ -2,7 +2,7 @@
   "customizations": {
     "codespaces": {
       "repositories": {
-        "YOUR_USERNAME/vpn-panel": {
+        "capitan-bot/vpn-panel": {
           "permissions": {
             "contents": "write",
             "workflows": "write"
